@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Gesture Particle System</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #000; }
+        canvas { display: block; }
+        #video-container { position: absolute; bottom: 10px; right: 10px; width: 200px; transform: scaleX(-1); border: 2px solid white; }
+    </style>
+</head>
+<body>
+    <video id="webcam" autoplay playsinline style="display:none;"></video>
+    <canvas id="visualizer"></canvas>
+
+    <script src="https://cdn.jsdelivr.net/npm/three@0.150.0/build/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+
+    <script>
+        // --- CONFIGURATION & SETUP ---
+        const PARTICLE_COUNT = 5000;
+        let currentShape = 'heart';
+        let scene, camera, renderer, particles, positions, targetPositions, colors;
+
+        initThree();
+        initMediaPipe();
+
+        function initThree() {
+            scene = new THREE.Scene();
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.z = 5;
+
+            renderer = new THREE.WebGLRenderer({ canvas: document.getElementById('visualizer'), antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+
+            // Particle Geometry
+            const geo = new THREE.BufferGeometry();
+            positions = new Float32Array(PARTICLE_COUNT * 3);
+            targetPositions = new Float32Array(PARTICLE_COUNT * 3);
+            colors = new Float32Array(PARTICLE_COUNT * 3);
+
+            for (let i = 0; i < PARTICLE_COUNT * 3; i++) {
+                positions[i] = (Math.random() - 0.5) * 10;
+                targetPositions[i] = positions[i];
+                colors[i] = Math.random();
+            }
+
+            geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+            const mat = new THREE.PointsMaterial({ size: 0.05, vertexColors: true, transparent: true, opacity: 0.8 });
+            particles = new THREE.Points(geo, mat);
+            scene.add(particles);
+
+            animate();
+        }
+
+        // --- SHAPE GENERATORS ---
+        function updateShape(shape, scale = 1) {
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                const i3 = i * 3;
+                const t = (i / PARTICLE_COUNT) * Math.PI * 2;
+                let x, y, z;
+
+                if (shape === 'heart') {
+                    x = 16 * Math.pow(Math.sin(t), 3);
+                    y = 13 * Math.cos(t) - 5 * Math.cos(2*t) - 2 * Math.cos(3*t) - Math.cos(4*t);
+                    z = (Math.random() - 0.5) * 2;
+                    setTarget(i3, x * 0.1 * scale, y * 0.1 * scale, z * 0.1);
+                } else if (shape === 'flower') {
+                    const r = Math.cos(5 * t);
+                    x = r * Math.cos(t) * 3;
+                    y = r * Math.sin(t) * 3;
+                    z = (Math.random() - 0.5);
+                    setTarget(i3, x * scale, y * scale, z);
+                } else if (shape === 'saturn') {
+                    if (i < PARTICLE_COUNT * 0.6) { // Sphere
+                        const phi = Math.acos(-1 + (2 * i) / (PARTICLE_COUNT * 0.6));
+                        const theta = Math.sqrt(PARTICLE_COUNT * 0.6 * Math.PI) * phi;
+                        setTarget(i3, Math.cos(theta) * Math.sin(phi) * 1.5, Math.sin(theta) * Math.sin(phi) * 1.5, Math.cos(phi) * 1.5);
+                    } else { // Rings
+                        const angle = Math.random() * Math.PI * 2;
+                        const dist = 2 + Math.random() * 1.5;
+                        setTarget(i3, Math.cos(angle) * dist, Math.sin(angle) * 0.2, Math.sin(angle) * dist);
+                    }
+                }
+            }
+        }
+
+        function setTarget(i3, x, y, z) {
+            targetPositions[i3] = x;
+            targetPositions[i3+1] = y;
+            targetPositions[i3+2] = z;
+        }
+
+        // --- HAND TRACKING LOGIC ---
+        function initMediaPipe() {
+            const videoElement = document.getElementById('webcam');
+            const hands = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
+            
+            hands.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.5, minTrackingConfidence: 0.5 });
+            hands.onResults(onResults);
+
+            const camera = new Camera(videoElement, {
+                onFrame: async () => { await hands.send({image: videoElement}); },
+                width: 640, height: 480
+            });
+            camera.start();
+        }
+
+        function onResults(results) {
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                const hand = results.multiHandLandmarks[0];
+                
+                // Track Index Finger for Position
+                const indexTip = hand[8];
+                particles.position.x = (indexTip.x - 0.5) * -10;
+                particles.position.y = (indexTip.y - 0.5) * -10;
+
+                // Detect Pinch (Index + Thumb) for Expansion
+                const thumbTip = hand[4];
+                const distance = Math.hypot(indexTip.x - thumbTip.x, indexTip.y - thumbTip.y);
+                const scale = distance * 10;
+
+                // Detect Gesture for Shape Change
+                // If middle finger is down, it's heart; if up, it's flower
+                const middleTip = hand[12];
+                if (middleTip.y > hand[9].y) {
+                    currentShape = 'heart';
+                } else if (hand[20].y < hand[17].y) {
+                    currentShape = 'saturn';
+                } else {
+                    currentShape = 'flower';
+                }
+
+                updateShape(currentShape, scale);
+                
+                // Change Color based on hand height
+                const colorAttr = particles.geometry.attributes.color;
+                for (let i = 0; i < PARTICLE_COUNT * 3; i+=3) {
+                    colorAttr.array[i] = indexTip.x;     // Red
+                    colorAttr.array[i+1] = indexTip.y;   // Green
+                    colorAttr.array[i+2] = 1 - indexTip.x; // Blue
+                }
+                colorAttr.needsUpdate = true;
+            }
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            
+            // Smoothly lerp positions toward target
+            const posAttr = particles.geometry.attributes.position;
+            for (let i = 0; i < PARTICLE_COUNT * 3; i++) {
+                posAttr.array[i] += (targetPositions[i] - posAttr.array[i]) * 0.1;
+            }
+            posAttr.needsUpdate = true;
+
+            particles.rotation.y += 0.01;
+            renderer.render(scene, camera);
+        }
+    </script>
+</body>
+</html>
